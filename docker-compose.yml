@@ -1,0 +1,148 @@
+#############################################################################
+# Dependency-Track Production Docker Compose Configuration
+#
+# Services:
+#   - apiserver: Dependency-Track REST API Server (PostgreSQL backend)
+#   - frontend: Dependency-Track Web UI
+#   - postgres: PostgreSQL database
+#
+# Requirements:
+#   - Create .env file from .env.example before running
+#   - For cloud deployments, update ALPINE_DATABASE_URL in .env
+#   - For sensitive data, use proper secret management tools
+#
+# Usage:
+#   docker-compose up -d
+#   docker-compose logs -f apiserver
+#
+# Documentation:
+#   - Config: https://docs.dependencytrack.org/getting-started/configuration/
+#   - Database: https://docs.dependencytrack.org/getting-started/database-support/
+#############################################################################
+
+services:
+  apiserver:
+    image: dependencytrack/apiserver:latest
+    container_name: dependency-track-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/api/version"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    environment:
+      # Database: Production PostgreSQL configuration
+      # Credentials are fetched from AWS Secrets Manager via start.sh
+      # or set in .env file for local/non-AWS deployments
+      ALPINE_DATABASE_MODE: ${ALPINE_DATABASE_MODE}
+      ALPINE_DATABASE_URL: ${ALPINE_DATABASE_URL}
+      ALPINE_DATABASE_DRIVER: ${ALPINE_DATABASE_DRIVER}
+      ALPINE_DATABASE_USERNAME: ${DATABASE_USERNAME}
+      ALPINE_DATABASE_PASSWORD: ${DATABASE_PASSWORD}
+      
+      # Adjust these based on deployment size - see .env.example for guidance
+      ALPINE_DATABASE_POOL_ENABLED: ${ALPINE_DATABASE_POOL_ENABLED}
+      ALPINE_DATABASE_POOL_MAX_SIZE: ${ALPINE_DATABASE_POOL_MAX_SIZE}
+      ALPINE_DATABASE_POOL_MIN_IDLE: ${ALPINE_DATABASE_POOL_MIN_IDLE}
+      ALPINE_DATABASE_POOL_IDLE_TIMEOUT: ${ALPINE_DATABASE_POOL_IDLE_TIMEOUT}
+      ALPINE_DATABASE_POOL_MAX_LIFETIME: ${ALPINE_DATABASE_POOL_MAX_LIFETIME}
+    ports:
+      - "8081:8080"
+    volumes:
+      - dtrack-data:/data
+    networks:
+      - dtrack-network
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 4g
+          cpus: "2"
+        reservations:
+          memory: 2g
+          cpus: "1"
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 5
+        window: 120s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  frontend:
+    image: dependencytrack/frontend:latest
+    container_name: dependency-track-ui
+    depends_on:
+      apiserver:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8080/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    environment:
+      # API Server URL - reachable from user browsers
+      # Examples: https://dt-api.example.com, http://api-server.internal:8081
+      API_BASE_URL: ${API_BASE_URL}
+    ports:
+      - "8080:8080"
+    networks:
+      - dtrack-network
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+        reservations:
+          memory: 256m
+    logging:
+      driver: "json-file"
+      
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: dependency-track-postgres
+    hostname: postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${DATABASE_USER}
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - dtrack-network
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+         
+        reservations:
+          memory: 512m
+         
+    logging:
+      driver: "json-file"
+  
+
+networks:
+  dtrack-network:
+    driver: bridge
+
+volumes:
+  dtrack-data:
+    driver: local
+  postgres-data:
+    driver: local
